@@ -880,6 +880,141 @@ after a full scan rebuild."
           (should (string= (vulpea-note-id found)
                            (vulpea-note-id note))))))))
 
+;;; Daily CREATED Property Tests
+
+(defun vulpea-journal-test--created-values (note)
+  "Return the values of all CREATED lines in the file of NOTE."
+  (with-temp-buffer
+    (insert-file-contents (vulpea-note-path note))
+    (let (values)
+      (while (re-search-forward "^:CREATED:[ \t]+\\(.*\\)$" nil t)
+        (push (match-string 1) values))
+      (nreverse values))))
+
+(ert-deftest vulpea-journal-daily-created-property ()
+  "Test daily notes get CREATED with the target date, not today."
+  (dolist (tpl (list (default-value 'vulpea-journal-default-template)
+                     (vulpea-journal-template-daily)
+                     (vulpea-journal-template-daily :aliases "%Y/%m/%d")))
+    (vulpea-test--with-temp-db
+      (let* ((vulpea-journal-default-template tpl)
+             (note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+        (should (equal (vulpea-journal-test--created-values note)
+                       '("[2024-11-25]")))
+        (should (equal (vulpea-note-created-at note) "2024-11-25"))))))
+
+(ert-deftest vulpea-journal-default-template-no-created-keyword ()
+  "Test the default template does not write a #+created keyword."
+  (vulpea-test--with-temp-db
+    (let ((note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+      (should-not (string-match-p
+                   "^#\\+created:"
+                   (vulpea-journal-test--file-contents
+                    (vulpea-note-path note)))))))
+
+(ert-deftest vulpea-journal-daily-created-alongside-properties ()
+  "Test CREATED is added next to template :properties."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-journal-default-template
+            (vulpea-journal-template-daily :properties '(("FOO" . "bar"))))
+           (note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+      (should (equal (cdr (assoc "FOO" (vulpea-note-properties note))) "bar"))
+      (should (equal (vulpea-note-created-at note) "2024-11-25")))))
+
+(ert-deftest vulpea-journal-daily-created-template-wins ()
+  "Test CREATED set by a daily template is kept and not duplicated."
+  (dolist (key '("CREATED" "created"))
+    (vulpea-test--with-temp-db
+      (let* ((case-fold-search t)
+             (vulpea-journal-default-template
+              (vulpea-journal-template-daily
+               :properties `((,key . "[2024-11-25 08:54]"))))
+             (note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+        (should (equal (vulpea-journal-test--created-values note)
+                       '("[2024-11-25 08:54]")))))))
+
+(ert-deftest vulpea-journal-monthly-created-not-duplicated ()
+  "Test monthly entries keep the journal CREATED, as lookup relies on it."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-journal-default-template
+            (vulpea-journal-template-monthly
+             :properties '(("CREATED" . "[2020-01-01]") ("FOO" . "bar"))))
+           (date (encode-time 0 0 12 25 11 2024))
+           (note (vulpea-journal-note date)))
+      (should (equal (vulpea-journal-test--created-values note)
+                     '("[2024-11-25]")))
+      (should (equal (cdr (assoc "FOO" (vulpea-note-properties note))) "bar"))
+      (should (vulpea-journal-find-note date)))))
+
+(ert-deftest vulpea-journal-daily-created-keeps-vulpea-defaults ()
+  "Test properties from `vulpea-create-default-template' still apply.
+A CREATED there says when the file was written, so the date of the
+entry takes its place."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-create-default-template
+            '(:file-name "${slug}.org"
+              :head "#+author: me"
+              :properties (("CREATED" . "%<[%Y-%m-%d]>")
+                           ("AUTHOR" . "someone"))))
+           (vulpea-journal-default-template (vulpea-journal-template-daily))
+           (note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+      (should (equal (vulpea-journal-test--created-values note)
+                     '("[2024-11-25]")))
+      (should (equal (cdr (assoc "AUTHOR" (vulpea-note-properties note)))
+                     "someone"))
+      (should (string-match-p "^#\\+author: me$"
+                              (vulpea-journal-test--file-contents
+                               (vulpea-note-path note)))))))
+
+(ert-deftest vulpea-journal-daily-created-default-function-called-once ()
+  "Test `vulpea-create-default-function' applies and is called once."
+  (vulpea-test--with-temp-db
+    (let* ((calls 0)
+           (vulpea-create-default-function
+            (lambda (_title)
+              (setq calls (1+ calls))
+              '(:file-name "${slug}.org"
+                :properties (("AUTHOR" . "someone")))))
+           (vulpea-journal-default-template (vulpea-journal-template-daily))
+           (note (vulpea-journal-note (encode-time 0 0 12 25 11 2024))))
+      (should (= calls 1))
+      (should (equal (cdr (assoc "AUTHOR" (vulpea-note-properties note)))
+                     "someone"))
+      (should (equal (vulpea-note-created-at note) "2024-11-25")))))
+
+(ert-deftest vulpea-journal-daily-all-dates-undashed-filename ()
+  "Test all-dates falls back to CREATED for undashed daily filenames."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-journal-default-template
+            (vulpea-journal-template-daily :file-name "journal/%Y%m%d.org"))
+           (date (encode-time 0 0 12 25 11 2024)))
+      (vulpea-journal-note date)
+      (should (equal (--map (format-time-string "%F" it)
+                            (vulpea-journal-all-dates))
+                     '("2024-11-25"))))))
+
+(ert-deftest vulpea-journal-all-dates-ignores-mismatched-created ()
+  "Test all-dates ignores CREATED that does not lead back to the file."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-journal-default-template
+            (vulpea-journal-template-daily
+             :file-name "journal/%Y%m%d.org"
+             :properties '(("CREATED" . "[2020-01-01]")))))
+      (vulpea-journal-note (encode-time 0 0 12 25 11 2024))
+      (should-not (vulpea-journal-all-dates)))))
+
+(ert-deftest vulpea-journal-all-dates-ignores-container-created ()
+  "Test all-dates ignores a monthly container that carries CREATED."
+  (vulpea-test--with-temp-db
+    (let* ((vulpea-create-default-template
+            '(:file-name "${slug}.org"
+              :properties (("CREATED" . "[2024-11-01]"))))
+           (vulpea-journal-default-template (vulpea-journal-template-monthly)))
+      (vulpea-journal-note (encode-time 0 0 12 25 11 2024))
+      (should (equal (--map (format-time-string "%F" it)
+                            (vulpea-journal-all-dates))
+                     '("2024-11-25"))))))
+
 ;;; Capture Target Tests
 
 (require 'org-capture)

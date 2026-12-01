@@ -85,8 +85,7 @@ make sure the first element of `:tags' matches this value."
 (defcustom vulpea-journal-default-template
   '(:file-name "journal/%Y-%m-%d.org"
     :title "%Y-%m-%d %A"
-    :tags ("journal")
-    :head "#+created: %<[%Y-%m-%d]>")
+    :tags ("journal"))
   "Default template for journal notes.
 
 Can be a plist or a function taking DATE and returning a plist.
@@ -104,6 +103,9 @@ Optional keys (same as `vulpea-create-default-template'):
 - `:meta' - Alist for metadata
 - `:context' - Plist for template variables
 
+Every journal entry gets a CREATED property holding its date, so
+there is no need to set it in the template.
+
 Note on template syntax:
 
   `:file-name' and `:title' use strftime format (e.g., %Y-%m-%d)
@@ -120,7 +122,7 @@ Example:
         \\='(:file-name \"journal/%Y-%m-%d.org\"
           :title \"%Y-%m-%d %A\"
           :tags (\"journal\" \"daily\")
-          :head \"#+created: %<[%Y-%m-%d]>\"
+          :head \"#+startup: showall\"
           :body \"* Morning\\n\\n* Evening\\n\"))
 
 Or as a function for dynamic configuration:
@@ -450,26 +452,42 @@ For monthly templates, creates a heading inside the monthly container."
       (vulpea-journal--create-file-note date tpl))))
 
 (defun vulpea-journal--create-file-note (date tpl)
-  "Create a file-level journal note for DATE using template TPL."
+  "Create a file-level journal note for DATE using template TPL.
+The note carries a CREATED property for DATE, unless TPL sets its own
+CREATED in :properties."
   (let* ((file (vulpea-journal--file-for-date date))
          (title (vulpea-journal--title-for-date date))
-         (id (org-id-new)))
+         (id (org-id-new))
+         (created (vulpea-journal--created-property date))
+         (properties (vulpea-journal--entry-properties tpl date nil)))
     (when (file-exists-p file)
       (error "File %s already exists but is not in vulpea database.
 This can happen if the file was created manually or lacks required properties.
 To fix: either delete the file, or add it to vulpea by ensuring it has
 an ID property and running `vulpea-db-sync-full-scan'" file))
     (vulpea-journal--ensure-directory file)
-    (vulpea-create
-     title
-     file
-     :id id
-     :tags (plist-get tpl :tags)
-     :head (plist-get tpl :head)
-     :body (plist-get tpl :body)
-     :properties (vulpea-journal--entry-properties tpl date nil)
-     :meta (plist-get tpl :meta)
-     :context (plist-get tpl :context))
+    ;; `vulpea-create' uses default :properties only when none are
+    ;; passed.  CREATED alone must not disable them, so merge it into
+    ;; the defaults.  They are resolved once and bound as the template,
+    ;; as `vulpea-create-default-function' may have side effects.
+    (let* ((defaults (if vulpea-create-default-function
+                         (funcall vulpea-create-default-function title)
+                       vulpea-create-default-template))
+           (vulpea-create-default-function nil)
+           (vulpea-create-default-template defaults))
+      (vulpea-create
+       title
+       file
+       :id id
+       :tags (plist-get tpl :tags)
+       :head (plist-get tpl :head)
+       :body (plist-get tpl :body)
+       :properties (if properties
+                       (vulpea-journal--merge-properties properties created)
+                     (vulpea-journal--merge-properties
+                      created (plist-get defaults :properties)))
+       :meta (plist-get tpl :meta)
+       :context (plist-get tpl :context)))
     (vulpea-db-get-by-id id)))
 
 (defun vulpea-journal--resolve-spec (spec date)
@@ -504,12 +522,24 @@ ALIASES is empty."
                      alias))
                  aliases " ")))))
 
+(defun vulpea-journal--created-property (date)
+  "Return a one-element alist setting the CREATED property to DATE."
+  `(("CREATED" . ,(format-time-string "[%Y-%m-%d]" date))))
+
+(defun vulpea-journal--merge-properties (properties other)
+  "Return property alist PROPERTIES extended with OTHER.
+Keys are compared ignoring case, as Org does.  On conflict the value
+from PROPERTIES is kept."
+  (append properties
+          (--remove (assoc-string (car it) properties t) other)))
+
 (defun vulpea-journal--entry-properties (tpl date base)
   "Build the property alist for a journal entry on DATE.
-BASE is an alist of journal-managed properties (e.g. CREATED).
-Appends TPL :properties and the resolved :aliases property."
-  (append base
-          (plist-get tpl :properties)
+BASE is an alist of journal-managed properties (e.g. CREATED).  It
+takes precedence over TPL :properties.  Appends TPL :properties and
+the resolved :aliases property."
+  (append (vulpea-journal--merge-properties
+           base (plist-get tpl :properties))
           (vulpea-journal--alias-property
            (vulpea-journal--resolve-aliases tpl date))))
 
@@ -610,7 +640,6 @@ Placement among siblings honors the template :entry-order (see
 `vulpea-journal-template-monthly')."
   (let* ((file (vulpea-journal--file-for-date date))
          (entry-title (vulpea-journal--entry-title-for-date date))
-         (date-str (format-time-string "[%Y-%m-%d]" date))
          ;; Validate the order before touching any file.
          (order (vulpea-journal--normalize-entry-order
                  (plist-get tpl :entry-order)))
@@ -627,7 +656,7 @@ Placement among siblings honors the template :entry-order (see
      :parent parent
      :body (plist-get tpl :body)
      :properties (vulpea-journal--entry-properties
-                  tpl date `(("CREATED" . ,date-str)))
+                  tpl date (vulpea-journal--created-property date))
      :context (plist-get tpl :context)
      :after (vulpea-journal--entry-after parent date order))))
 
@@ -652,6 +681,19 @@ TPL is the journal template. Returns the container vulpea-note."
 
 ;;; Date Queries
 
+(defun vulpea-journal--daily-note-p (note)
+  "Return non-nil if file-level journal NOTE is a daily entry.
+As opposed to a container of monthly entries.  A daily entry has
+YYYY-MM-DD in its file name, or a CREATED date for which the template
+resolves to the file of NOTE."
+  (let ((path (vulpea-note-path note)))
+    (or (vulpea-journal--date-from-file path)
+        (when-let* ((date (vulpea-journal--date-from-created note)))
+          (unless (vulpea-journal--entry-level date)
+            (let ((file (vulpea-journal--file-for-date date)))
+              (or (string= file (expand-file-name path))
+                  (file-equal-p file path))))))))
+
 (defun vulpea-journal-all-dates ()
   "Return list of all dates with journal entries.
 Includes both file-level entries (daily) and heading-level entries (monthly)."
@@ -660,13 +702,10 @@ Includes both file-level entries (daily) and heading-level entries (monthly)."
     (vulpea-journal--debug "Tag: %s" vulpea-journal-tag)
     (vulpea-journal--debug "Notes with tag: %d" (length notes))
     (->> notes
-         ;; Include file-level notes with YYYY-MM-DD in filename (daily)
-         ;; and heading-level notes with CREATED property (monthly)
-         ;; Exclude file-level container notes (no date in filename)
-         (--filter (or (and (= (vulpea-note-level it) 0)
-                            (vulpea-journal--date-from-file
-                             (vulpea-note-path it)))
-                       (> (vulpea-note-level it) 0)))
+         ;; Include daily file-level notes and heading-level notes with
+         ;; CREATED property (monthly).  Exclude file-level containers.
+         (--filter (or (> (vulpea-note-level it) 0)
+                       (vulpea-journal--daily-note-p it)))
          (-map #'vulpea-journal-note-date)
          (-filter #'identity)
          (-uniq)
