@@ -9,6 +9,11 @@
 
 ** Fixed
 
+- Fix daily notes missing the =CREATED= property, so their =created-at= was empty and they were invisible to date-based queries. New daily notes now get =CREATED= set to the date of the entry, same as monthly entries. A =CREATED= in the template =:properties= is kept, and properties from =vulpea-create-default-template= still apply. Existing notes are not touched; use the migration script from the README to add =CREATED= to them.
+- Fix =CREATED= being written twice for monthly entries when the template sets it in =:properties=.
+- Fix daily notes without =YYYY-MM-DD= in the file name (e.g. =:file-name "journal/%Y%m%d.org"=) missing from calendar marks and previous/next navigation. They are now recognized by =CREATED=.
+- Drop the =#+created= keyword from the default template. It was never indexed by vulpea, and it held the current date instead of the date of the entry. Set =:head= in your template if you want it back.
+- Fix README suggesting the =#+created= keyword for date extraction. Thanks to [[https://github.com/shallowcosmicjumper][@shallowcosmicjumper]]. ([[https://github.com/d12frosted/vulpea-journal/pull/41][#41]])
 - Close the calendar window before opening a journal note from the calendar (=j= in =vulpea-journal-calendar-mode=). Previously the note took over the calendar's window, and with a =display-buffer-alist= that routes journal files to a dedicated tab, the calendar was left open in the previous tab. Thanks to [[https://github.com/darcamo][@darcamo]]. ([[https://github.com/d12frosted/vulpea-journal/pull/39][#39]])
 - Fix a back-dated entry (created by visiting a past date) being appended at the bottom of the monthly file regardless of its date. It is now inserted between its date neighbors, keeping the file in date order. ([[https://github.com/d12frosted/vulpea-journal/issues/37][#37]])
 - Fix visiting a note from the Previous Years widget not setting the active date, which left the sidebar showing the old date. The widget now navigates via =vulpea-journal-ui--visit-date= like the rest of the sidebar. Thanks to [[https://github.com/drcxd][@drcxd]]. ([[https://github.com/d12frosted/vulpea-journal/pull/31][#31]])

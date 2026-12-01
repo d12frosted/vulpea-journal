@@ -117,7 +117,7 @@ Journal notes are regular vulpea notes identified by a tag (default: ="journal"=
 - *Daily* (default): one file per day (e.g., =journal/2025-12-08.org=)
 - *Monthly*: one file per month (e.g., =journal/2025-12.org=) with daily entries as headings (e.g., =* 08 Monday=)
 
-Each note has a *CREATED property* storing the date for querying.
+Each entry (a daily file or a monthly heading) gets a *CREATED property* storing its date for querying. This is the date of the entry, so a note created today for last Friday gets last Friday's date. A daily template can override it by setting =CREATED= in =:properties=. Monthly entries are looked up by this property, so there it always holds the date of the entry.
 
 When you call =vulpea-journal=, it:
 1. Finds or creates the note for that date
@@ -263,7 +263,7 @@ You can also provide a raw plist directly:
       '(:file-name "journal/%Y-%m-%d.org"    ; File path (strftime format)
         :title "%Y-%m-%d %A"                  ; Note title (strftime format)
         :tags ("journal")                     ; Tags (first one identifies journals)
-        :head "#+created: %<[%Y-%m-%d]>"      ; Header content
+        :head "#+startup: showall"            ; Header content
         :body "* Morning\n\n* Evening\n"))    ; Initial body
 #+end_src
 
@@ -283,7 +283,6 @@ For more control, use a function:
            :file-name "journal/%Y-%m-%d.org"
            :title (format-time-string "%Y-%m-%d %A" date)
            :tags '("journal")
-           :head "#+created: %<[%Y-%m-%d]>"
            :body (if (member weekday '("6" "7"))
                      "* Weekend\n\n"
                    "* Work\n\n* Personal\n")))))
@@ -517,12 +516,14 @@ Template builders (=vulpea-journal-template-daily=, =vulpea-journal-template-mon
 
 ** Date extraction fails
 
-vulpea-journal extracts dates from the *CREATED property*. Ensure your note includes:
+For daily notes, vulpea-journal extracts the date from =YYYY-MM-DD= in the file name and falls back to the *CREATED property*. For monthly entries, it always uses the *CREATED property*. A =#+created= keyword is not indexed by vulpea, so it has no effect.
 
-#+begin_src emacs-lisp
+New entries get =CREATED= automatically. If an existing note lacks it, add it to the property drawer:
+
+#+begin_src org
 :PROPERTIES:
 :ID: note-id
-:CREATED: formatted-timestamp
+:CREATED: [2025-12-08]
 :END:
 #+end_src
 
@@ -530,6 +531,8 @@ Supported formats:
 - =[2025-12-08]=
 - =[2025-12-08 08:54]=
 - =2025-12-08=
+
+When the file name has no =YYYY-MM-DD= date (e.g. =:file-name "journal/%Y%m%d.org"=), =CREATED= should also match the date in the file name, otherwise the note is not listed among journal dates. See [[*Migration script][Migration script]] for adding =CREATED= to many notes at once.
 
 ** Calendar marks don't appear
 
