@@ -517,10 +517,13 @@ Template builders (=vulpea-journal-template-daily=, =vulpea-journal-template-mon
 
 ** Date extraction fails
 
-vulpea-journal extracts dates from the *CREATED property*. Ensure your template includes:
+vulpea-journal extracts dates from the *CREATED property*. Ensure your note includes:
 
 #+begin_src emacs-lisp
-:head "#+created: %<[%Y-%m-%d]>"
+:PROPERTIES:
+:ID: note-id
+:CREATED: formatted-timestamp
+:END:
 #+end_src
 
 Supported formats:
